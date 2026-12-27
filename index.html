@@ -128,7 +128,7 @@ const TRACKS = [
   { id: 3135556, title: "Harder, Better, Faster, Stronger", artist: "Daft Punk", year: 2001 },
 ];
 
-const START_COINS = 2, MAX_COINS = 5, SKIP_COST = 1, HINT_COST = 1;
+const START_COINS = 2, MAX_COINS = 5, SKIP_COST = 1;
 const PREVIEW_MAX_AGE = 10 * 60 * 1000; // Deezer preview links expire, so refresh them
 const SAVE_KEY = "tijdgroef-v1";
 const PLAYER_COLORS = ["#FFC529", "#62C6F2", "#FF8F78", "#7ED491", "#C8A8F6", "#FF9FCA", "#4FD0C0", "#F6A84C"];
@@ -275,7 +275,7 @@ function drawTrack() {
 
 function newTurn() {
   drawTrack();
-  Object.assign(game, { phase: "listen", slot: null, hint: false, titleOk: false, artistOk: false, correct: null, gotCoin: false });
+  Object.assign(game, { phase: "listen", slot: null, titleOk: false, artistOk: false, correct: null, gotCoin: false });
   loadMedia();
 }
 
@@ -315,7 +315,6 @@ const actions = {
   artist() { game.artistOk = !game.artistOk; },
   revealYear: judge,
   skip() { current().coins -= SKIP_COST; newTurn(); },
-  hint() { current().coins -= HINT_COST; game.hint = true; },
   next() { game.turn = (game.turn + 1) % game.players.length; newTurn(); scrollTo(0, 0); },
   again: startGame,
   quit() {
@@ -374,9 +373,9 @@ function drawSetup() {
     <section><h3>Zo speel je</h3><ol>
       <li>Iedereen begint met één jaartal in de bak. Dat telt als je eerste plaat.</li>
       <li>Luister en kies waar het nummer hoort, van oud naar nieuw.</li>
-      <li>Zeg de titel en artiest hardop. Onthul ze en vink aan wat goed was. Allebei goed levert een munt op.</li>
+      <li>Zeg de titel en artiest hardop. Onthul ze en vink aan wat goed was. Alleen als je ze allebei goed hebt, krijg je 1 munt.</li>
       <li>Onthul het jaar. Staat de plaat goed, dan mag je hem houden.</li>
-      <li>Met een munt koop je een ander nummer of een hint. Geef daarna het toestel door.</li></ol></section>`;
+      <li>Met een munt koop je een ander nummer. Geef daarna het toestel door.</li></ol></section>`;
 }
 
 function drawHead() {
@@ -416,11 +415,8 @@ function drawDeck() {
 function drawTools() {
   const tools = $("tools"), { coins } = current();
   tools.hidden = game.phase !== "listen";
-  const decade = Math.floor(track().year / 10) * 10;
   tools.innerHTML = `
-    <button class="quiet" data-act="skip" ${coins < SKIP_COST ? "disabled" : ""}>Ander nummer (${SKIP_COST} munt)</button>
-    ${game.hint ? `<p style="padding:10px 0"><b>Hint: tussen ${decade} en ${decade + 9}</b></p>`
-      : `<button class="quiet" data-act="hint" ${coins < HINT_COST ? "disabled" : ""}>Hint (${HINT_COST} munt)</button>`}`;
+    <button class="quiet" data-act="skip" ${coins < SKIP_COST ? "disabled" : ""}>Ander nummer (${SKIP_COST} munt)</button>`;
 }
 
 function sleeve(card, extra = "") {
@@ -456,7 +452,7 @@ function drawActions() {
   $("actions").innerHTML = {
     listen: () => button("lock", game.slot === null ? "Kies eerst een plek" : "Zet hem vast", game.slot === null),
     guess: () => `<p>Zeg nu hardop wat de titel en artiest zijn.</p>${button("revealSong", "Onthul titel en artiest")}`,
-    check: () => `<p>Wat had je goed?</p><div class="ticks">${tick("title", "Titel", game.titleOk)}${tick("artist", "Artiest", game.artistOk)}</div>${button("revealYear", "Onthul het jaar")}`,
+    check: () => `<p>Wat had je goed? Allebei goed is 1 munt.</p><div class="ticks">${tick("title", "Titel", game.titleOk)}${tick("artist", "Artiest", game.artistOk)}</div>${button("revealYear", "Onthul het jaar")}`,
     result: () => `<p class="verdict ${game.correct ? "good" : "bad"}">${year}. ${game.correct ? "Goed gezet!" : "Verkeerde plek."}</p>
       <p>${game.correct ? "De plaat blijft in je bak." : "Deze plaat gaat terug."}${coin}</p>
       ${button("next", game.players.length > 1 ? `Geef door aan ${esc(next.name)}` : "Volgend nummer")}`,
