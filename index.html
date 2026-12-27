@@ -1838,7 +1838,8 @@ async function findSong(song) {
 }
 
 /* ---------- Clean endings: fade out into reverb ---------- */
-const FADE_OUT = 3, FADE_PAUSE = .35, REVERB_LENGTH = 2.6; // seconds
+const FADE_IN = 1.5, FADE_OUT = 3, FADE_PAUSE = .35, REVERB_LENGTH = 2.6; // seconds
+const REVERB_LEVEL = .55; // 0 is no reverb, 1 is strong
 let fx = null;         // the audio graph, built on the first tap because browsers require one
 let ending = false;    // the fade at the end of the clip has started
 let pauseTimer = null; // set while the music fades out after a tap on pause
@@ -1863,11 +1864,12 @@ function wakeReverb() {
       }
     }
     const source = ctx.createMediaElementSource(reverbPlayer);
-    const dry = ctx.createGain(), send = ctx.createGain(), reverb = ctx.createConvolver();
+    const dry = ctx.createGain(), send = ctx.createGain(), reverb = ctx.createConvolver(), wet = ctx.createGain();
     reverb.buffer = room;
     send.gain.value = 0;
+    wet.gain.value = REVERB_LEVEL;
     source.connect(dry).connect(ctx.destination);
-    source.connect(send).connect(reverb).connect(ctx.destination);
+    source.connect(send).connect(reverb).connect(wet).connect(ctx.destination);
     fx = { ctx, dry, send };
   }
   if (fx.ctx.state !== "running") fx.ctx.resume().catch(() => {});
@@ -1895,6 +1897,17 @@ function fade(level, seconds) {
     player.volume = from + (level - from) * done;
     if (done === 1) clearInterval(volumeTimer);
   }, 30);
+}
+
+// Silence with the reverb open, so the music comes in the same way as it goes out
+function prepareFadeIn() {
+  clearInterval(volumeTimer);
+  if (audio === reverbPlayer && fx) {
+    for (const [gain, value] of [[fx.dry.gain, 0], [fx.send.gain, 1]]) {
+      gain.cancelScheduledValues(0);
+      gain.value = value;
+    }
+  } else audio.volume = 0;
 }
 
 function stopAudio() {
@@ -1970,8 +1983,12 @@ function startAudio() {
   clearTimeout(pauseTimer);
   pauseTimer = null;
   ending = false;
-  fade(1, .05);
-  audio.play().catch((e) => {
+  // From the start the music gets a slow fade in, after a pause a short one
+  const player = audio, seconds = player.ended || player.currentTime < .1 ? FADE_IN : FADE_PAUSE;
+  if (player.paused) prepareFadeIn();
+  player.play().then(() => {
+    if (player === audio && !pauseTimer && !ending) fade(1, seconds);
+  }).catch((e) => {
     if (e.name === "NotAllowedError" || e.name === "AbortError") return drawDeck();
     media.status = "error";
     media.reason = "audio";
