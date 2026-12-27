@@ -1904,7 +1904,8 @@ function stopAudio() {
   pauseTimer = setTimeout(() => {
     pauseTimer = null;
     player.pause();
-    if (player === audio && media.status === "ready") player.currentTime = at; // resume where the tap was
+    // Resume where the tap was. Only for downloaded clips: jumping in a stream can restart it
+    if (player === reverbPlayer && player === audio && media.status === "ready") player.currentTime = at;
   }, FADE_PAUSE * 1000 + 30);
 }
 
