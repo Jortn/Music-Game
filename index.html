@@ -28,6 +28,18 @@ h3{font-size:25px;line-height:1.1;font-weight:750;letter-spacing:-.02em}
 /* Setup */
 #setup{padding:12px 0 40px;display:grid;gap:34px}
 #setup .intro{margin-top:14px;color:var(--soft);max-width:34em}
+#setup .link{justify-self:center}
+#setup nav{display:flex;justify-content:space-between;align-items:center;min-height:44px;font-weight:650}
+#setup h2{outline:none;font-size:clamp(34px,10.5vw,54px)}
+.steps{display:flex;gap:6px}
+.steps i{flex:1;height:8px;border-radius:99px;background:#fff}
+.steps .done{background:var(--ink)}
+/* One question fills the screen, with the way forward always in reach */
+#setup.asking{display:flex;flex-direction:column;gap:14px;min-height:calc(100dvh - 16px - env(safe-area-inset-top));padding:0}
+#setup.asking .question{flex:1;padding:14px 0 10px}
+.question .warn{margin-top:14px}
+.question .names,.question .music,.question .goal,.question .field{margin-top:22px}
+.forward{position:sticky;bottom:0;z-index:1;padding:12px 0 calc(16px + env(safe-area-inset-bottom));background:var(--bg)}
 .names{display:grid;gap:10px;margin:12px 0}
 .name{display:flex;align-items:center;padding-right:4px;border-radius:16px;background:var(--c)}
 .name input{flex:1;min-width:0;height:56px;padding:0 16px;border:0;border-radius:16px;background:none;font-size:20px;font-weight:750}
@@ -1787,6 +1799,7 @@ const shuffle = (list) => {
 /* ---------- State ---------- */
 let setup = { names: ["", ""], goal: 5, collection: "all", mode: "single", team: "", code: "", sound: "host", stealTime: 10 };
 let game = null;
+let step = 0; // setup screen: 0 is the start, then one per question, or "rules"
 let quitArmed = false;
 let revealing = false; // true while the year animation runs
 
@@ -2178,18 +2191,30 @@ function judge() {
 const LIMITS = { goal: [MIN_GOAL, MAX_GOAL], stealTime: [MIN_STEAL_TIME, MAX_STEAL_TIME] };
 const setNumber = (key, n) => { setup[key] = Math.min(LIMITS[key][1], Math.max(LIMITS[key][0], Math.round(n))); };
 
+function validCode() {
+  const ok = /^[A-Z]{4}$/i.test(setup.code.trim());
+  notice = ok ? "" : "Vul de vier letters in die op het toestel van de host staan.";
+  return ok;
+}
+
 const actions = {
   addPlayer() { setup.names.push(""); },
   removePlayer(i) { setup.names.splice(i, 1); },
   goal(step) { setNumber("goal", setup.goal + step); },
   stealTime(step) { setNumber("stealTime", setup.stealTime + step); },
   collection(_, key) { setup.collection = key; },
-  mode(_, key) { setup.mode = key; notice = ""; },
+  mode(_, key) { setup.mode = key; goTo(1); },
+  rules() { goTo("rules"); },
+  back() { goTo(step === "rules" ? 0 : step - 1); },
+  forward() {
+    if (FLOWS[setup.mode].screens[step - 1] === "code" && !validCode()) return;
+    goTo(step + 1);
+  },
   soundMode(_, key) { setup.sound = key; },
   host() { hostGame(); scrollTo(0, 0); },
   join() {
+    if (!validCode()) return;
     const code = setup.code.trim().toUpperCase();
-    if (!/^[A-Z]{4}$/.test(code)) { notice = "Vul de vier letters in die op het toestel van de host staan."; return; }
     unlockSound();
     joinRoom(code, setup.team.trim());
     startTicker();
@@ -2234,6 +2259,7 @@ const actions = {
     if (net) return leave();
     stopAudio();
     game = null;
+    step = 0;
     scrollTo(0, 0);
   },
 };
@@ -2249,13 +2275,20 @@ document.addEventListener("click", (e) => {
   if (act !== "quit") quitArmed = false;
   if (online() && REQUESTS.includes(act)) request(act, Number(arg));
   else {
+    const was = step;
     actions[act](Number(arg), arg);
     save();
-    render();
+    if (step === was || game || net) render(); // goTo() has already drawn a new screen
   }
+  if (["mode", "rules", "back"].includes(act) || (act === "forward" && !notice)) return; // goTo() chose the focus
   // Rendering replaces the buttons, so give keyboard users their place back
   const same = document.querySelector(`[data-act="${act}"]${arg ? `[data-arg="${arg}"]` : ""}`);
   (same || document.querySelector("#actions .primary"))?.focus({ preventScroll: true });
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !e.target.matches?.("#setup input")) return;
+  e.target.blur(); // lets a number field correct itself first
+  document.querySelector("#setup .primary")?.click();
 });
 document.addEventListener("input", (e) => {
   if (e.target.dataset.name) { setup.names[e.target.dataset.name] = e.target.value; save(); }
@@ -2274,6 +2307,7 @@ function drawProgress(done) {
 
 function render() {
   $("setup").hidden = !!game;
+  $("setup").classList.toggle("asking", !net && step > 0);
   $("game").hidden = !game;
   const color = game ? PLAYER_COLORS[game.turn] : "#DFE9EE";
   document.documentElement.style.setProperty("--team", color);
@@ -2311,55 +2345,74 @@ const stepper = (key, step, what) => `<div class="goal">
         <input id="${key}" type="number" inputmode="numeric" min="${LIMITS[key][0]}" max="${LIMITS[key][1]}" value="${setup[key]}" aria-label="Aantal ${what}">
         <button data-act="${key}" data-arg="${step}" aria-label="Meer ${what}" ${setup[key] >= LIMITS[key][1] ? "disabled" : ""}>+</button></div>`;
 
-function drawSetup() {
-  const { mode } = setup;
-  const players = () => `
-    <section><h3>Wie spelen er mee?</h3>
-      <div class="names">${setup.names.map((n, i) => `<div class="name" style="--c:${PLAYER_COLORS[i]}">
+// Every screen asks one thing. "ask" is the question, "body" the answer
+const SCREENS = {
+  players: { ask: "Wie spelen er mee?", body: () => `<div class="names">${setup.names.map((n, i) => `<div class="name" style="--c:${PLAYER_COLORS[i]}">
         <input data-name="${i}" value="${esc(n)}" maxlength="20" placeholder="Speler ${i + 1}" aria-label="Naam van speler ${i + 1}" autocomplete="off">
         ${setup.names.length > 1 ? `<button data-act="removePlayer" data-arg="${i}" aria-label="Verwijder speler ${i + 1}">×</button>` : ""}</div>`).join("")}</div>
-      ${setup.names.length < 8 ? `<button class="quiet" data-act="addPlayer">Speler toevoegen</button>` : ""}</section>`;
-  const team = () => `
-    <section><h3>Hoe heet jouw team?</h3>
-      <input class="field" data-field="team" value="${esc(setup.team)}" maxlength="20" placeholder="Teamnaam" aria-label="Teamnaam" autocomplete="off"></section>`;
-  const music = () => `
-    <section><h3>Welke muziek?</h3>
-      <div class="music">${Object.entries(COLLECTIONS).map(([key, c]) => `<button data-act="collection" data-arg="${key}" aria-pressed="${setup.collection === key}">
+      ${setup.names.length < 8 ? `<button class="quiet" data-act="addPlayer">Speler toevoegen</button>` : ""}` },
+  team: { ask: "Hoe heet jouw team?", body: () => `<input class="field" data-field="team" value="${esc(setup.team)}" maxlength="20" placeholder="Teamnaam" aria-label="Teamnaam" autocomplete="off">` },
+  code: { ask: "Wat is de code?", hint: "Die staat op het toestel dat het spel heeft gemaakt.",
+    body: () => `<input class="field letters" data-field="code" value="${esc(setup.code)}" maxlength="4" placeholder="ABCD" aria-label="Spelcode van vier letters" autocomplete="off" autocapitalize="characters" spellcheck="false">` },
+  music: { ask: "Welke muziek?", body: () => `<div class="music">${Object.entries(COLLECTIONS).map(([key, c]) => `<button data-act="collection" data-arg="${key}" aria-pressed="${setup.collection === key}">
         <b>${c.name}</b><span>${c.about}</span><small>${tracksIn(key).length} nummers</small></button>`).join("")}</div>
-      ${spreadChart()}</section>
-    <section><h3>Hoeveel platen om te winnen?</h3>
-      ${stepper("goal", 1, "platen om te winnen")}</section>`;
-  const body = {
-    single: () => players() + music() + `<button class="primary" data-act="start">Start het spel</button>`,
-    host: () => team() + music() + `
-    <section><h3>Waar komt de muziek uit?</h3>${choices("soundMode", SOUND_MODES, setup.sound)}</section>
-    <section><h3>Hoeveel seconden om te stelen?</h3>${stepper("stealTime", 5, "seconden om te stelen")}</section>
-    <button class="primary" data-act="host">Maak het spel</button>`,
-    join: () => `
-    <section><h3>Wat is de code?</h3>
-      <input class="field letters" data-field="code" value="${esc(setup.code)}" maxlength="4" placeholder="ABCD" aria-label="Spelcode van vier letters" autocomplete="off" autocapitalize="characters" spellcheck="false"></section>
-    ${team()}
-    <button class="primary" data-act="join">Doe mee</button>`,
-  }[mode]();
-  const rules = mode === "single" ? `
+      ${spreadChart()}` },
+  goal: { ask: "Hoeveel platen om te winnen?", hint: "Je startjaar telt als je eerste plaat.", body: () => stepper("goal", 1, "platen om te winnen") },
+  stealTime: { ask: "Hoeveel seconden om te stelen?", hint: "Zo lang kunnen andere teams een plek kiezen nadat iemand heeft bevestigd.", body: () => stepper("stealTime", 5, "seconden om te stelen") },
+  sound: { ask: "Waar komt de muziek uit?", body: () => choices("soundMode", SOUND_MODES, setup.sound) },
+};
+const FLOWS = {
+  single: { screens: ["players", "music", "goal"], act: "start", text: "Start het spel" },
+  host: { screens: ["team", "music", "goal", "stealTime", "sound"], act: "host", text: "Maak het spel" },
+  join: { screens: ["code", "team"], act: "join", text: "Doe mee" },
+};
+
+function drawSetup() {
+  const warning = notice ? `<p class="warn" role="alert">${esc(notice)}</p>` : "";
+  if (step === 0) {
+    $("setup").innerHTML = `
+    <header><h1>Tijdgroef</h1><p class="intro">Luister naar een nummer en zet de plaat op de juiste plek in je bak.</p></header>
+    ${warning}
+    <section><h3>Hoe spelen jullie?</h3>${choices("mode", PLAY_MODES)}</section>
+    <button class="link" data-act="rules">Zo speel je</button>`;
+    return;
+  }
+  const back = `<button class="link" data-act="back">Terug</button>`;
+  if (step === "rules") {
+    $("setup").innerHTML = `
+    <nav>${back}</nav>
+    <h2 tabindex="-1">Zo speel je</h2>
+    <ol>
       <li>Iedereen begint met één jaartal in de bak. Dat telt als je eerste plaat.</li>
       <li>Luister en kies waar het nummer hoort, van oud naar nieuw.</li>
       <li>Denk je dat een ander fout zit? Steel dan voor 1 munt door zelf een andere plek te kiezen. Heb jij gelijk en de ander niet, dan is de plaat van jou.</li>
-      <li>Bevestig je keuze en zeg de titel en artiest hardop. Onthul ze en geef aan of je ze allebei goed had. Dat levert 1 munt op.</li>
-      <li>Daarna verschijnt het jaar. Staat de plaat goed, dan mag je hem houden.</li>
-      <li>Met een munt koop je een ander nummer. Geef daarna het toestel door.</li>` : `
-      <li>Iedereen begint met één jaartal in de bak. Dat telt als je eerste plaat.</li>
-      <li>Luister en kies waar het nummer hoort, van oud naar nieuw.</li>
-      <li>Na het bevestigen loopt de tijd. Weet een ander team het beter, dan steelt het voor 1 munt door op het eigen toestel een andere plek te kiezen. Per plek is de snelste het eerst.</li>
+      <li>Speel je op meerdere toestellen, dan steel je op je eigen toestel zolang de tijd loopt. Per plek is de snelste het eerst.</li>
       <li>Zeg daarna de titel en artiest hardop. Onthul ze en geef aan of je ze allebei goed had. Dat levert 1 munt op.</li>
       <li>Daarna verschijnt het jaar. Staat de plaat goed, dan mag je hem houden.</li>
-      <li>Met een munt koop je een ander nummer.</li>`;
+      <li>Met een munt koop je ook een ander nummer.</li></ol>`;
+    return;
+  }
+  const { screens, act, text } = FLOWS[setup.mode], { ask, hint, body } = SCREENS[screens[step - 1]];
+  const last = step === screens.length;
   $("setup").innerHTML = `
-    <header><h1>Tijdgroef</h1><p class="intro">Luister naar een nummer en zet de plaat op de juiste plek in je bak.</p></header>
-    ${notice ? `<p class="warn" role="alert">${esc(notice)}</p>` : ""}
-    <section><h3>Hoe spelen jullie?</h3>${choices("mode", PLAY_MODES, mode)}</section>
-    ${body}
-    <section><h3>Zo speel je</h3><ol>${rules}</ol></section>`;
+    <nav>${back}<span>${step} van ${screens.length}</span></nav>
+    <div class="steps">${screens.map((_, i) => `<i class="${i < step ? "done" : ""}"></i>`).join("")}</div>
+    <section class="question"><h2 tabindex="-1">${ask}</h2>${hint ? `<p class="intro">${hint}</p>` : ""}${warning}${body()}</section>
+    <div class="forward"><button class="primary" data-act="${last ? act : "forward"}">${last ? text : "Volgende"}</button></div>`;
+}
+
+// Shows another setup screen, sliding in from the side it lies on
+function goTo(next) {
+  const backwards = next === 0 || next < step;
+  step = next;
+  notice = "";
+  render();
+  scrollTo(0, 0);
+  // An empty text field is ready to type in; otherwise the question is read out
+  const field = document.querySelector("#setup .field");
+  (field && !field.value ? field : document.querySelector("#setup h2"))?.focus({ preventScroll: true });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  (document.querySelector("#setup .question") ?? $("setup")).animate([{ opacity: 0, transform: `translateX(${backwards ? -28 : 28}px)` }, { opacity: 1, transform: "none" }], { duration: 220, easing: "ease-out" });
 }
 
 function drawHead() {
@@ -2776,6 +2829,7 @@ function leave(message = "") {
   if (net.host) tellAll(() => ({ t: "end" }));
   const { peer } = net;
   net = null;
+  if (game) step = 0; // a finished game goes back to the start, the lobby to the last question
   game = null;
   notice = message;
   myPick = null;
@@ -3199,6 +3253,7 @@ function readInvite() {
   const code = location.hash.match(/^#join=([A-Za-z]{4})$/)?.[1];
   if (code && !net) {
     Object.assign(setup, { mode: "join", code: code.toUpperCase() });
+    step = 2; // the code is known, so only the team name is left
     if (game) { parked = game; game = null; stopAudio(); }
   }
 }
