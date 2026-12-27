@@ -1910,13 +1910,15 @@ function shares(collection) {
   return PERIODS.map((p) => 100 * (COLLECTIONS[collection].even ? 1 / PERIODS.length : songs.filter((t) => periodOf(t.year) === p).length / songs.length));
 }
 
-// Every block of 14 songs holds two from each period, in random order.
+// Every turn picks a period at random, each with the same chance, and then a song from it.
+// So the spread is only even on average: streaks and gaps can happen.
 function evenDeck(ids) {
   const periods = {};
   for (const t of TRACKS) if (ids.includes(t.id)) (periods[periodOf(t.year)] ??= []).push(t.id);
-  const lists = Object.values(periods).map(shuffle);
-  const blocks = Math.max(1, Math.floor(Math.min(...lists.map((l) => l.length)) / 2));
-  return Array.from({ length: blocks }, (_, b) => shuffle(lists.flatMap((l) => l.slice(b * 2, b * 2 + 2)))).flat();
+  const lists = Object.values(periods).map(shuffle), deck = [];
+  // Stop once a period runs out, because the chances would no longer be equal
+  while (lists.every((l) => l.length)) deck.push(lists[Math.floor(Math.random() * lists.length)].pop());
+  return deck.reverse(); // songs are taken from the end
 }
 
 function drawTrack() {
