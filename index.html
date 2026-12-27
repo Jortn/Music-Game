@@ -1701,6 +1701,8 @@ const TRACKS = [...INTERNATIONAL.map(toTrack(false)), ...DUTCH.map(toTrack(true)
 
 const COLLECTIONS = {
   all: { name: "Alle hits", about: "Van de jaren 50 tot nu, ook Nederlandstalig", has: () => true },
+  // Same songs as "all", but every decade gets an equal share of the turns
+  classic: { name: "Classic", about: "Elk tijdvak komt even vaak langs", has: () => true, even: true },
   dutch: { name: "Nederlandstalig", about: "Van klassiekers tot nu", has: (t) => t.dutch },
   // Mostly songs from 2000 on, with a few older ones that everyone still knows
   fresh: { name: "Nieuwe generatie", about: "Vooral nieuwere hits, met een paar klassiekers", has: (t) => t.evergreen || t.year >= 2000 },
@@ -1890,10 +1892,21 @@ const current = () => game.players[game.turn];
 const track = () => TRACKS.find((t) => t.id === game.trackId);
 const songName = () => ({ title: track().title, artist: track().artist });
 
+// Every block of 14 songs holds two from each period, in random order.
+// The few songs from the 50s share a period with the 60s.
+function evenDeck(ids) {
+  const periods = {};
+  for (const t of TRACKS) if (ids.includes(t.id)) (periods[Math.max(196, Math.floor(t.year / 10))] ??= []).push(t.id);
+  const lists = Object.values(periods).map(shuffle);
+  const blocks = Math.max(1, Math.floor(Math.min(...lists.map((l) => l.length)) / 2));
+  return Array.from({ length: blocks }, (_, b) => shuffle(lists.flatMap((l) => l.slice(b * 2, b * 2 + 2)))).flat();
+}
+
 function drawTrack() {
   if (!game.deck.length) {
     const ids = tracksIn(game.collection).map((t) => t.id), found = ids.filter((id) => !game.missing.includes(id));
-    game.deck = shuffle(found.length ? found : ids);
+    const songs = found.length ? found : ids;
+    game.deck = COLLECTIONS[game.collection].even ? evenDeck(songs) : shuffle(songs);
     // Avoid the same song twice in a row after reshuffling
     if (game.deck.length > 1 && game.deck.at(-1) === game.trackId) game.deck.reverse();
   }
