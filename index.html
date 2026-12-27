@@ -80,7 +80,7 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 #actions{position:sticky;bottom:0;z-index:2;display:grid;gap:10px;padding:14px 0 calc(14px + env(safe-area-inset-bottom));background:var(--bg);box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax)}
 #actions p{font-size:18px}
 .thieves{display:flex;flex-wrap:wrap;gap:8px}
-.ticks{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ticks{display:grid}
 .ticks button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:8px 16px;border-radius:16px;background:#fff;font-size:20px;font-weight:750}
 .box{order:1;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 3px var(--line);font-size:18px;font-weight:800;line-height:1}
 .ticks [aria-pressed=true]{background:var(--good);color:#fff}
@@ -88,15 +88,25 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 #actions .verdict{font-size:32px;line-height:1;font-weight:800;letter-spacing:-.03em}
 .verdict.good{color:var(--good)}.verdict.bad{color:var(--bad)}
 
+/* Between turns */
+#interlude{position:fixed;inset:0;z-index:5;overflow:hidden;touch-action:manipulation;background:var(--bg)}
+#interlude .board{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:20px max(16px,calc(50vw - 294px))}
+#interlude .scores{position:relative}
+#interlude li.up{z-index:1;box-shadow:0 8px 24px #12233A40}
+#interlude li i{display:inline-block;margin-right:10px;padding:2px 10px;border-radius:99px;background:var(--good);color:#fff;font-style:normal}
+#interlude .wipe{position:absolute;inset:0;clip-path:circle(0)}
+#interlude>h2{position:fixed;transform-origin:0 0;overflow-wrap:anywhere}
+#interlude>p{position:fixed;left:16px;right:16px;text-align:center;font-size:22px;font-weight:650}
+
 /* Scores */
 #foot{padding:24px 0 20px}
 .scores{list-style:none;padding:0;margin:12px 0 8px;display:grid;gap:8px}
 .scores li{position:relative;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;padding:10px 16px;border-radius:14px;background:#fff;overflow:hidden;font-size:20px;font-weight:750}
-.scores li::before{content:"";position:absolute;inset:0;width:var(--w);background:var(--c)}
+.scores li::before{content:"";position:absolute;inset:0;width:var(--w);background:var(--c);transition:width .8s .2s}
 .scores li>*{position:relative}
 .scores b{font-weight:750;overflow-wrap:anywhere}
 .scores span{white-space:nowrap}
-@media (prefers-reduced-motion:reduce){#disc{animation:none}}
+@media (prefers-reduced-motion:reduce){#disc{animation:none}.scores li::before{transition:none}}
 </style>
 </head>
 <body>
@@ -165,6 +175,7 @@ function load() {
       // Saves from before stealing existed
       game.steals ??= [];
       game.winner ??= game.turn;
+      game.board ??= newBoard(game.players);
     }
   } catch { /* no usable save */ }
 }
@@ -264,6 +275,9 @@ audio.addEventListener("error", () => {
 });
 
 /* ---------- Game rules ---------- */
+// The standings as last shown, so the next time can animate what changed
+const newBoard = (players) => ({ order: players.map((_, i) => i), counts: players.map((p) => p.cards.length) });
+
 const current = () => game.players[game.turn];
 const track = () => TRACKS.find((t) => t.id === game.trackId);
 // Prefer Deezer's own names, so the answer always matches what was heard
@@ -283,7 +297,7 @@ function drawTrack() {
 
 function newTurn() {
   drawTrack();
-  Object.assign(game, { phase: "listen", slot: null, steals: [], stealer: null, stealSlot: null, winner: null, titleOk: false, artistOk: false, correct: null, gotCoin: false });
+  Object.assign(game, { phase: "listen", slot: null, steals: [], stealer: null, stealSlot: null, winner: null, bothOk: false, correct: null, gotCoin: false });
   loadMedia();
 }
 
@@ -295,6 +309,7 @@ function startGame() {
     goal: setup.goal, turn: 0, deck: [], trackId: null,
     players: names.map((name, i) => ({ name, coins: START_COINS, cards: [{ year: years[i] }] })),
   };
+  game.board = newBoard(game.players);
   newTurn();
 }
 
@@ -308,7 +323,7 @@ function judge() {
   game.correct = fits(game.slot);
   const steal = game.correct ? null : game.steals.find((s) => fits(s.slot));
   game.winner = game.correct ? game.turn : steal ? steal.player : null;
-  if (game.titleOk && game.artistOk && current().coins < MAX_COINS) {
+  if (game.bothOk && current().coins < MAX_COINS) {
     current().coins++;
     game.gotCoin = true;
   }
@@ -341,11 +356,18 @@ const actions = {
   },
   cancelSteal() { Object.assign(game, { phase: "guess", stealer: null, stealSlot: null }); },
   revealSong() { game.phase = "check"; },
-  title() { game.titleOk = !game.titleOk; },
-  artist() { game.artistOk = !game.artistOk; },
+  both() { game.bothOk = !game.bothOk; },
   revealYear: judge,
   skip() { current().coins -= SKIP_COST; newTurn(); },
-  next() { game.turn = (game.turn + 1) % game.players.length; newTurn(); scrollTo(0, 0); },
+  next() {
+    const before = game.board, counts = game.players.map((p) => p.cards.length);
+    // Sorting is stable, so tied players keep their earlier order
+    game.board = { order: [...before.order].sort((a, b) => counts[b] - counts[a]), counts };
+    game.turn = (game.turn + 1) % game.players.length;
+    newTurn();
+    scrollTo(0, 0);
+    if (game.players.length > 1) queueMicrotask(() => showInterlude(before, game.board)); // after render, before the next paint;
+  },
   again: startGame,
   quit() {
     if (!quitArmed && game.phase !== "won") { quitArmed = true; return; }
@@ -410,7 +432,7 @@ function drawSetup() {
       <li>Iedereen begint met één jaartal in de bak. Dat telt als je eerste plaat.</li>
       <li>Luister en kies waar het nummer hoort, van oud naar nieuw.</li>
       <li>Denk je dat een ander fout zit? Steel dan voor 1 munt door zelf een andere plek te kiezen. Heb jij gelijk en de ander niet, dan is de plaat van jou.</li>
-      <li>Zeg de titel en artiest hardop. Onthul ze en vink aan wat goed was. Alleen als je ze allebei goed hebt, krijg je 1 munt.</li>
+      <li>Zeg de titel en artiest hardop. Onthul ze en vink het vakje aan als je ze allebei goed had. Dat levert 1 munt op.</li>
       <li>Onthul het jaar. Staat de plaat goed, dan mag je hem houden.</li>
       <li>Met een munt koop je een ander nummer. Geef daarna het toestel door.</li></ol></section>`;
 }
@@ -492,7 +514,7 @@ function drawCrate() {
 function drawActions() {
   const button = (act, text, off) => `<button class="primary" data-act="${act}" ${off ? "disabled" : ""}>${text}</button>`;
   const tick = (act, text, on) => `<button data-act="${act}" aria-pressed="${on}"><span class="box">${on ? "✓" : ""}</span>${text}</button>`;
-  const coin = game.gotCoin ? " Je verdient een munt." : game.titleOk && game.artistOk ? " Je hebt al het maximum aan munten." : "";
+  const coin = game.gotCoin ? " Je verdient een munt." : game.bothOk ? " Je hebt al het maximum aan munten." : "";
   const next = game.players[(game.turn + 1) % game.players.length];
   const year = track().year;
   const thieves = possibleStealers();
@@ -507,7 +529,7 @@ function drawActions() {
     steal: () => `<p><b>${esc(thief.name)}</b>, waar hoort dit nummer?</p>
       ${button("confirmSteal", game.stealSlot === null ? "Kies eerst een plek" : `Steel voor ${coinText(STEAL_COST)}`, game.stealSlot === null)}
       <button class="quiet" data-act="cancelSteal">Toch niet stelen</button>`,
-    check: () => `<p>Wat had je goed? Allebei goed is 1 munt.</p><div class="ticks">${tick("title", "Titel", game.titleOk)}${tick("artist", "Artiest", game.artistOk)}</div>${button("revealYear", "Onthul het jaar")}`,
+    check: () => `<p>Had je ze allebei goed? Dan krijg je 1 munt.</p><div class="ticks">${tick("both", "Titel en artiest goed", !!game.bothOk)}</div>${button("revealYear", "Onthul het jaar")}`,
     result: () => `<p class="verdict ${game.correct ? "good" : "bad"}">${year}. ${game.correct ? "Goed gezet!" : "Verkeerde plek."}</p>
       <p>${outcome}${coin}</p>
       ${button("next", game.players.length > 1 ? `Geef door aan ${esc(next.name)}` : "Volgend nummer")}`,
@@ -515,10 +537,103 @@ function drawActions() {
   }[game.phase]();
 }
 
+const scoreRow = (i, count) => `<li data-player="${i}" style="--c:${PLAYER_COLORS[i]};--w:${count / game.goal * 100}%"><b>${esc(game.players[i].name)}</b><span>${count} van ${game.goal}</span></li>`;
+
 function drawFoot() {
-  $("foot").innerHTML = `${game.players.length > 1 ? `<h3>Tussenstand</h3><ul class="scores">${game.players.map((p, i) =>
-    `<li style="--c:${PLAYER_COLORS[i]};--w:${p.cards.length / game.goal * 100}%"><b>${esc(p.name)}</b><span>${p.cards.length} van ${game.goal}</span></li>`).join("")}</ul>` : ""}
+  const final = game.phase === "won" && game.players.length > 1;
+  const ranking = game.players.map((_, i) => i).sort((a, b) => game.players[b].cards.length - game.players[a].cards.length);
+  $("foot").innerHTML = `${final ? `<h3>Eindstand</h3><ul class="scores">${ranking.map((i) => scoreRow(i, game.players[i].cards.length)).join("")}</ul>` : ""}
     <button class="link" data-act="quit">${game.phase === "won" ? "Naar het beginscherm" : quitArmed ? "Tik nog een keer om te stoppen" : "Stop dit spel"}</button>`;
+}
+
+/* ---------- Between turns: standings, then the next player's name ---------- */
+async function showInterlude(before, after) {
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const spring = "cubic-bezier(.3,1.35,.5,1)", smooth = "cubic-bezier(.65,0,.2,1)";
+  const move = (el, frames, ms, easing = smooth) => el.animate(frames, { duration: calm ? 0 : ms, easing, fill: "both" });
+
+  const layer = document.createElement("div");
+  layer.id = "interlude";
+  layer.innerHTML = `<div class="board"><h2>Tussenstand</h2><ul class="scores">${after.order.map((i) => scoreRow(i, before.counts[i])).join("")}</ul></div><div class="wipe"></div>`;
+  document.body.append(layer);
+  $("game").inert = true;
+
+  // A tap or key press finishes the current step
+  let skip = () => {};
+  const wait = (ms) => new Promise((done) => { const t = setTimeout(done, ms); skip = () => { clearTimeout(t); done(); }; });
+  const hurry = () => { layer.getAnimations({ subtree: true }).forEach((a) => a.finish()); skip(); };
+  layer.addEventListener("click", hurry);
+  document.addEventListener("keydown", hurry);
+
+  try {
+    // 1. Start from the old standings: rows sit in their new order, shifted back to the old one
+    const rows = [...layer.querySelectorAll("li")];
+    const tops = rows.map((row) => row.offsetTop);
+    const shift = rows.map((row, now) => tops[before.order.indexOf(after.order[now])] - tops[now]);
+    rows.forEach((row, n) => { row.style.transform = `translateY(${shift[n]}px)`; });
+    move(layer.firstElementChild, [{ opacity: 0 }, { opacity: 1 }], 250);
+    await wait(800);
+
+    // 2. Grow the bars and let players climb past each other
+    let changed = false;
+    rows.forEach((row, n) => {
+      const player = after.order[n], gained = after.counts[player] - before.counts[player];
+      if (gained > 0) {
+        changed = true;
+        row.classList.add("up");
+        row.style.setProperty("--w", after.counts[player] / game.goal * 100 + "%");
+        row.lastElementChild.innerHTML = `<i>+${gained}</i>${after.counts[player]} van ${game.goal}`;
+        move(row.querySelector("i"), [{ transform: "scale(0)" }, { transform: "scale(1)" }], 450, spring);
+      }
+      const lift = gained > 0 ? 1.05 : 1;
+      move(row, [
+        { transform: `translateY(${shift[n]}px) scale(1)` },
+        { transform: `translateY(${shift[n]}px) scale(${lift})`, offset: .25 },
+        { transform: `translateY(0) scale(${lift})`, offset: .8 },
+        { transform: "translateY(0) scale(1)" },
+      ], 1100);
+    });
+    await wait(changed ? 2300 : 900);
+
+    // 3. The next player's color spreads out from their own row
+    const wipe = layer.querySelector(".wipe"), color = PLAYER_COLORS[game.turn];
+    const from = layer.querySelector(`[data-player="${game.turn}"]`).getBoundingClientRect();
+    const spot = `${from.left + from.width / 2}px ${from.top + from.height / 2}px`;
+    wipe.style.background = color;
+    move(wipe, [{ clipPath: `circle(0 at ${spot})` }, { clipPath: `circle(150vmax at ${spot})` }], 700);
+
+    // 4. Big name in the middle. It is a copy of the real heading, so it can land exactly on it
+    const heading = document.querySelector("#head h2"), home = heading.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    const text = range.getBoundingClientRect();
+    const name = heading.cloneNode(true), label = document.createElement("p");
+    Object.assign(name.style, { left: home.left + "px", top: home.top + "px", width: home.width + 1 + "px" });
+    const scale = Math.min(2.4, (innerWidth - 40) / text.width);
+    const x = (innerWidth - text.width * scale) / 2 - home.left, y = (innerHeight - home.height * scale) / 2 - home.top - 20;
+    label.textContent = "is aan de beurt";
+    label.style.top = home.top + y + home.height * scale + 14 + "px";
+    layer.append(name, label);
+    const big = `translate(${x}px,${y}px) scale(${scale})`;
+    const small = `translate(${x + text.width * scale * .2}px,${y + home.height * scale * .2}px) scale(${scale * .6})`;
+    move(name, [{ transform: small, opacity: 0 }, { transform: small, opacity: 0, offset: .3 }, { transform: big, opacity: 1 }], 800);
+    move(label, [{ opacity: 0 }, { opacity: 0, offset: .6 }, { opacity: 1 }], 900);
+    await wait(1900);
+
+    // 5. Fly to the corner, then fade in the new turn around it
+    move(label, [{ opacity: 1 }, { opacity: 0 }], 200);
+    move(name, [{ transform: big }, { transform: "none" }], 750);
+    await wait(calm ? 0 : 750);
+    layer.firstElementChild.remove();
+    layer.style.background = "none";
+    move(wipe, [{ opacity: 1 }, { opacity: 0 }], 350);
+    await wait(calm ? 0 : 350);
+  } finally {
+    document.removeEventListener("keydown", hurry);
+    layer.remove();
+    $("game").inert = false;
+    $("play").focus({ preventScroll: true });
+  }
 }
 
 load();
