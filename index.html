@@ -1763,8 +1763,11 @@ function load() {
 }
 
 /* ---------- Deezer ---------- */
-const audio = new Audio();
-audio.preload = "auto";
+// Two players: only the second runs through the reverb. A player connected to the
+// reverb goes silent for files the browser may not process, so those use the first.
+const plainPlayer = new Audio(), reverbPlayer = new Audio();
+plainPlayer.preload = reverbPlayer.preload = "auto";
+let audio = plainPlayer;
 let media = { id: null, status: "idle", info: null, at: 0 };
 
 // In-app previews often forbid outside connections; the browser reports that here
@@ -1834,9 +1837,102 @@ async function findSong(song) {
   return bestMatch(loose.data ?? [], song);
 }
 
+/* ---------- Clean endings: fade out into reverb ---------- */
+const FADE_OUT = 3, FADE_PAUSE = .35, REVERB_LENGTH = 2.6; // seconds
+let fx = null;         // the audio graph, built on the first tap because browsers require one
+let ending = false;    // the fade at the end of the clip has started
+let pauseTimer = null; // set while the music fades out after a tap on pause
+let volumeTimer = null;
+
+function wakeReverb() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  if (!fx) {
+    // Keep playing on iPhones with the mute switch on
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+    const ctx = new Context(), length = Math.floor(ctx.sampleRate * REVERB_LENGTH);
+    const room = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const data = room.getChannelData(c);
+      let soft = 0;
+      for (let i = 0; i < length; i++) {
+        // Decaying noise that gets duller over time, like a real room
+        const t = i / length;
+        soft += ((Math.random() * 2 - 1) - soft) * (.75 - .6 * t);
+        data[i] = soft * (1 - t) ** 3;
+      }
+    }
+    const source = ctx.createMediaElementSource(reverbPlayer);
+    const dry = ctx.createGain(), send = ctx.createGain(), reverb = ctx.createConvolver();
+    reverb.buffer = room;
+    send.gain.value = 0;
+    source.connect(dry).connect(ctx.destination);
+    source.connect(send).connect(reverb).connect(ctx.destination);
+    fx = { ctx, dry, send };
+  }
+  if (fx.ctx.state !== "running") fx.ctx.resume().catch(() => {});
+}
+
+function glide(gain, to, seconds) {
+  const now = fx.ctx.currentTime;
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(gain.value, now);
+  gain.linearRampToValueAtTime(to, now + seconds);
+}
+
+// Fades the current player to "level"; the reverb swells up while the music sinks away
+function fade(level, seconds) {
+  clearInterval(volumeTimer);
+  if (audio === reverbPlayer && fx) {
+    glide(fx.dry.gain, level, seconds);
+    glide(fx.send.gain, level ? 0 : 1, seconds * .7);
+    return;
+  }
+  // Without reverb only the volume fades. iPhones ignore this and simply stop
+  const player = audio, from = player.volume, start = performance.now();
+  volumeTimer = setInterval(() => {
+    const done = Math.min(1, (performance.now() - start) / 1000 / seconds);
+    player.volume = from + (level - from) * done;
+    if (done === 1) clearInterval(volumeTimer);
+  }, 30);
+}
+
+function stopAudio() {
+  if (audio.paused || pauseTimer) return;
+  const player = audio, at = player.currentTime;
+  fade(0, FADE_PAUSE);
+  pauseTimer = setTimeout(() => {
+    pauseTimer = null;
+    player.pause();
+    if (player === audio && media.status === "ready") player.currentTime = at; // resume where the tap was
+  }, FADE_PAUSE * 1000 + 30);
+}
+
+// Downloads the clip so the browser may process it. Fails if Deezer does not allow that
+let clipUrl = null;
+async function useClip(url) {
+  let blob = null;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (response.ok) blob = await response.blob();
+  } catch { /* not allowed: play it without reverb */ }
+  return () => {
+    clearTimeout(pauseTimer);
+    clearInterval(volumeTimer);
+    pauseTimer = null;
+    ending = false;
+    plainPlayer.pause();
+    reverbPlayer.pause();
+    if (clipUrl) URL.revokeObjectURL(clipUrl);
+    clipUrl = blob && (window.AudioContext || window.webkitAudioContext) ? URL.createObjectURL(blob) : null;
+    audio = clipUrl ? reverbPlayer : plainPlayer;
+    audio.src = clipUrl ?? url;
+  };
+}
+
 async function loadMedia(autoplay = false) {
   const id = game.trackId;
-  audio.pause();
+  stopAudio();
   const request = media = { id, status: "loading", info: null, at: 0 };
   drawDeck();
   try {
@@ -1851,10 +1947,12 @@ async function loadMedia(autoplay = false) {
       render();
       return loadMedia(autoplay);
     }
+    const switchClip = info && await useClip(info.preview);
+    if (media !== request) return;
     media.info = info;
     media.at = Date.now();
     media.status = info ? "ready" : "nopreview";
-    if (info) audio.src = info.preview;
+    if (info) switchClip();
   } catch (e) {
     if (media !== request) return;
     media.status = "error";
@@ -1868,6 +1966,10 @@ function startAudio() {
   // Keep the answer off the lock screen
   if ("mediaSession" in navigator && window.MediaMetadata)
     navigator.mediaSession.metadata = new MediaMetadata({ title: "Welk nummer is dit?", artist: "Tijdgroef" });
+  clearTimeout(pauseTimer);
+  pauseTimer = null;
+  ending = false;
+  fade(1, .05);
   audio.play().catch((e) => {
     if (e.name === "NotAllowedError" || e.name === "AbortError") return drawDeck();
     media.status = "error";
@@ -1878,19 +1980,28 @@ function startAudio() {
 
 function togglePlay() {
   if (media.status === "loading") return;
-  if (!audio.paused) return audio.pause();
-  const stale = Date.now() - media.at > PREVIEW_MAX_AGE;
+  wakeReverb();
+  if (!audio.paused && !pauseTimer) { stopAudio(); return drawDeck(); }
+  const stale = !clipUrl && Date.now() - media.at > PREVIEW_MAX_AGE;
   if (media.status !== "ready" || stale) loadMedia(true);
   else startAudio();
 }
 
-["play", "pause", "ended"].forEach((e) => audio.addEventListener(e, () => drawDeck()));
-audio.addEventListener("timeupdate", () => {
-  drawProgress(audio.duration ? audio.currentTime / audio.duration : 0);
-});
-audio.addEventListener("error", () => {
-  if (media.status === "ready") { media.status = "error"; media.reason = "audio"; drawDeck(); }
-});
+for (const player of [plainPlayer, reverbPlayer]) {
+  const on = (name, act) => player.addEventListener(name, () => { if (player === audio) act(); });
+  ["play", "pause", "ended"].forEach((name) => on(name, () => drawDeck()));
+  on("timeupdate", () => {
+    drawProgress(audio.duration ? audio.currentTime / audio.duration : 0);
+    const left = audio.duration - audio.currentTime;
+    if (!ending && !pauseTimer && !audio.paused && left > 0 && left <= FADE_OUT) {
+      ending = true;
+      fade(0, left);
+    }
+  });
+  on("error", () => {
+    if (media.status === "ready") { media.status = "error"; media.reason = "audio"; drawDeck(); }
+  });
+}
 
 /* ---------- Game rules ---------- */
 // The standings as last shown, so the next time can animate what changed
@@ -2017,7 +2128,7 @@ const actions = {
   again: startGame,
   quit() {
     if (!quitArmed && game.phase !== "won") { quitArmed = true; return; }
-    audio.pause();
+    stopAudio();
     game = null;
     scrollTo(0, 0);
   },
@@ -2115,7 +2226,7 @@ const ICONS = {
 function drawDeck() {
   if (!game) return;
   const revealed = ["check", "result", "won"].includes(game.phase);
-  const playing = !audio.paused && !audio.ended;
+  const playing = !audio.paused && !audio.ended && !pauseTimer;
   const busy = media.status === "loading";
   const cover = revealed && media.info?.album?.cover_medium;
   $("disc").classList.toggle("on", playing);
