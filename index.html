@@ -39,6 +39,14 @@ h3{font-size:25px;line-height:1.1;font-weight:750;letter-spacing:-.02em}
 .music span{grid-row:2;grid-column:1/-1}
 .music small{font-size:15px;font-weight:650}
 .music [aria-pressed=true]{background:var(--ink);color:#fff}
+.spread{margin-top:18px}
+.spread h4{font-size:17px;font-weight:650}
+.spread ul{list-style:none;padding:0;margin-top:8px;display:grid;gap:6px}
+.spread li{display:grid;grid-template-columns:70px 1fr 42px;align-items:center;gap:10px;font-variant-numeric:tabular-nums}
+.spread div{height:18px;border-radius:6px;background:#fff;overflow:hidden}
+.spread i{display:block;height:100%;border-radius:6px;animation:spread .5s cubic-bezier(.65,0,.2,1)}
+.spread b{text-align:right;font-weight:750}
+@keyframes spread{from{width:var(--from)}}
 .goal{display:grid;grid-template-columns:64px 1fr 64px;gap:8px;margin-top:12px}
 .goal button,.goal input{height:60px;border-radius:16px;background:#fff;font-size:28px;font-weight:800}
 .goal input{width:100%;min-width:0;border:0;padding:0;text-align:center;appearance:textfield;-moz-appearance:textfield}
@@ -130,7 +138,7 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 .scores li>*{position:relative}
 .scores b{font-weight:750;overflow-wrap:anywhere}
 .scores span{white-space:nowrap}
-@media (prefers-reduced-motion:reduce){#disc,.named #song{animation:none}.scores li::before{transition:none}}
+@media (prefers-reduced-motion:reduce){#disc,.named #song,.spread i{animation:none}.scores li::before{transition:none}}
 </style>
 </head>
 <body>
@@ -1892,11 +1900,20 @@ const current = () => game.players[game.turn];
 const track = () => TRACKS.find((t) => t.id === game.trackId);
 const songName = () => ({ title: track().title, artist: track().artist });
 
+// Decade number (198 = the 80s). The few songs from the 50s share a period with the 60s
+const periodOf = (year) => Math.max(196, Math.floor(year / 10));
+const PERIODS = [196, 197, 198, 199, 200, 201, 202];
+
+// The share of the turns that each period gets, in percent
+function shares(collection) {
+  const songs = tracksIn(collection);
+  return PERIODS.map((p) => 100 * (COLLECTIONS[collection].even ? 1 / PERIODS.length : songs.filter((t) => periodOf(t.year) === p).length / songs.length));
+}
+
 // Every block of 14 songs holds two from each period, in random order.
-// The few songs from the 50s share a period with the 60s.
 function evenDeck(ids) {
   const periods = {};
-  for (const t of TRACKS) if (ids.includes(t.id)) (periods[Math.max(196, Math.floor(t.year / 10))] ??= []).push(t.id);
+  for (const t of TRACKS) if (ids.includes(t.id)) (periods[periodOf(t.year)] ??= []).push(t.id);
   const lists = Object.values(periods).map(shuffle);
   const blocks = Math.max(1, Math.floor(Math.min(...lists.map((l) => l.length)) / 2));
   return Array.from({ length: blocks }, (_, b) => shuffle(lists.flatMap((l) => l.slice(b * 2, b * 2 + 2)))).flat();
@@ -2045,6 +2062,17 @@ function render() {
   drawHead(); drawDeck(); drawTools(); drawCrate(); drawActions(); drawFoot();
 }
 
+let shownShares = null; // what the chart showed last, so the bars can move from there
+function spreadChart() {
+  const now = shares(setup.collection), before = shownShares ?? now;
+  // One scale for all collections keeps the bars comparable
+  const longest = Math.max(...Object.keys(COLLECTIONS).flatMap(shares));
+  shownShares = now;
+  const label = (p) => p === 196 ? "50 en 60" : p < 200 ? String(p % 100 * 10 % 100) : String(p * 10);
+  return `<div class="spread"><h4>Verdeling per decennium</h4><ul>${PERIODS.map((p, i) => `<li><span>${label(p)}</span>
+    <div><i style="--from:${before[i] / longest * 100}%;width:${now[i] / longest * 100}%;background:${DECADE_COLORS[p - 195]}"></i></div><b>${Math.round(now[i])}%</b></li>`).join("")}</ul></div>`;
+}
+
 function drawSetup() {
   $("setup").innerHTML = `
     <header><h1>Tijdgroef</h1><p class="intro">Luister naar een nummer en zet de plaat op de juiste plek in je bak.</p></header>
@@ -2055,7 +2083,8 @@ function drawSetup() {
       ${setup.names.length < 8 ? `<button class="quiet" data-act="addPlayer">Speler toevoegen</button>` : ""}</section>
     <section><h3>Welke muziek?</h3>
       <div class="music">${Object.entries(COLLECTIONS).map(([key, c]) => `<button data-act="collection" data-arg="${key}" aria-pressed="${setup.collection === key}">
-        <b>${c.name}</b><span>${c.about}</span><small>${tracksIn(key).length} nummers</small></button>`).join("")}</div></section>
+        <b>${c.name}</b><span>${c.about}</span><small>${tracksIn(key).length} nummers</small></button>`).join("")}</div>
+      ${spreadChart()}</section>
     <section><h3>Hoeveel platen om te winnen?</h3>
       <div class="goal">
         <button data-act="goal" data-arg="-1" aria-label="Eén plaat minder" ${setup.goal <= MIN_GOAL ? "disabled" : ""}>−</button>
