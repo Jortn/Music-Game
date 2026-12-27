@@ -66,6 +66,16 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 #sub{margin-top:6px;overflow-wrap:anywhere}
 #bar{height:8px;margin-top:12px;border-radius:99px;background:#fff;overflow:hidden}
 #bar i{display:block;height:100%;width:0;background:var(--ink)}
+/* Compact screen: only the song, no timeline */
+#game.compact{display:flex;flex-direction:column;min-height:calc(100dvh - 16px - env(safe-area-inset-top))}
+.compact #deck{flex:1;grid-template-columns:1fr;justify-items:center;align-content:center;gap:28px;text-align:center}
+.compact #play,.compact #disc{width:min(200px,34vh);height:min(200px,34vh)}
+.compact #song{width:100%}
+.compact #bar{max-width:240px;margin-inline:auto}
+.compact #track{font-size:28px}
+.named #song{padding:18px 16px;border-radius:14px;background:#fff;animation:pop .45s cubic-bezier(.3,1.5,.5,1)}
+.named #bar{display:none}
+@keyframes pop{from{transform:scale(.7);opacity:0}}
 .tools{display:flex;flex-wrap:wrap;gap:8px}
 
 /* Timeline */
@@ -79,6 +89,16 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 .sleeve.right{background:var(--good);color:#fff}
 .sleeve.wrong{background:var(--bad);color:#fff}
 .sleeve:is(.right,.wrong) .tab{color:var(--ink)}
+.sleeve.guess{position:relative;z-index:1;box-shadow:0 8px 24px #12233A40}
+.sleeve.guess .tab{display:flex;justify-content:center;background:var(--ink);color:#fff}
+.guess .tab span,.wrong .tab span,.right .tab span{display:inline-block;width:.6em;text-align:center}
+.sleeve:is(.right,.wrong) .tab:has(span){display:flex;justify-content:center;background:#fff}
+.sleeve.ghost{background:none;box-shadow:inset 0 0 0 3px var(--bad);color:var(--ink)}
+.ghost .tab{background:var(--bad);color:#fff}
+.stamp{flex:none;margin-left:auto;padding:3px 12px;border-radius:99px;background:#fff;color:var(--ink);font-size:16px;font-weight:750}
+.sleeve{transition:opacity .4s}
+.hush .sleeve:not(.guess){opacity:.4}
+.confetti{position:fixed;z-index:4;width:12px;height:12px;margin:-6px;border-radius:50%;pointer-events:none}
 .tab.thief{color:var(--ink)}
 .slot{display:block;width:100%;min-height:48px;margin-top:8px;border-radius:14px;box-shadow:inset 0 0 0 2px var(--ink);font-weight:650}
 
@@ -86,11 +106,9 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 #actions{position:sticky;bottom:0;z-index:2;display:grid;gap:10px;padding:14px 0 calc(14px + env(safe-area-inset-bottom));background:var(--bg);box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax)}
 #actions p{font-size:18px}
 .thieves{display:flex;flex-wrap:wrap;gap:8px}
-.ticks{display:grid}
-.ticks button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:8px 16px;border-radius:16px;background:#fff;font-size:20px;font-weight:750}
-.box{order:1;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 3px var(--line);font-size:18px;font-weight:800;line-height:1}
-.ticks [aria-pressed=true]{background:var(--good);color:#fff}
-.ticks [aria-pressed=true] .box{background:#fff;color:var(--good);box-shadow:none}
+.answers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.answers button{min-height:60px;border-radius:16px;font-size:20px;font-weight:750}
+.no{background:#fff}.yes{background:var(--good);color:#fff}
 #actions .verdict{font-size:32px;line-height:1;font-weight:800;letter-spacing:-.03em}
 .verdict.good{color:var(--good)}.verdict.bad{color:var(--bad)}
 
@@ -112,7 +130,7 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
 .scores li>*{position:relative}
 .scores b{font-weight:750;overflow-wrap:anywhere}
 .scores span{white-space:nowrap}
-@media (prefers-reduced-motion:reduce){#disc{animation:none}.scores li::before{transition:none}}
+@media (prefers-reduced-motion:reduce){#disc,.named #song{animation:none}.scores li::before{transition:none}}
 </style>
 </head>
 <body>
@@ -123,7 +141,7 @@ ol{display:grid;gap:8px;margin-top:12px;padding:16px 18px 16px 38px;border-radiu
     <button id="play" data-act="play">
       <span id="disc"><span id="label"></span></span><span id="icon"></span>
     </button>
-    <div><div id="track" aria-live="polite"></div><div id="sub"></div><div id="bar"><i></i></div></div>
+    <div id="song"><div id="track" aria-live="polite"></div><div id="sub"></div><div id="bar"><i></i></div></div>
   </section>
   <div class="tools" id="tools"></div>
   <section id="crate"></section>
@@ -577,6 +595,7 @@ const shuffle = (list) => {
 let setup = { names: ["", ""], goal: 5, collection: "all" };
 let game = null;
 let quitArmed = false;
+let revealing = false; // true while the year animation runs
 
 function save() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ setup, game })); } catch { /* storage unavailable */ }
@@ -808,9 +827,15 @@ const actions = {
     Object.assign(game, { phase: "guess", stealer: null, stealSlot: null });
   },
   cancelSteal() { Object.assign(game, { phase: "guess", stealer: null, stealSlot: null }); },
+  confirm() { game.phase = "ask"; },
   revealSong() { game.phase = "check"; },
-  both() { game.bothOk = !game.bothOk; },
-  revealYear: judge,
+  answer(ok) {
+    const from = $("song").getBoundingClientRect();
+    game.bothOk = !!ok;
+    judge();
+    revealing = true;
+    queueMicrotask(() => showReveal(from)); // after render, before the next paint
+  },
   skip() { current().coins -= SKIP_COST; newTurn(); },
   next() {
     const before = game.board, counts = game.players.map((p) => p.cards.length);
@@ -864,6 +889,10 @@ function render() {
   document.documentElement.style.setProperty("--team", color);
   document.querySelector("meta[name=theme-color]").content = color;
   if (!game) return drawSetup();
+  const compact = ["ask", "check"].includes(game.phase);
+  $("game").classList.toggle("compact", compact);
+  $("game").classList.toggle("named", game.phase === "check");
+  $("crate").hidden = $("foot").hidden = compact;
   drawHead(); drawDeck(); drawTools(); drawCrate(); drawActions(); drawFoot();
 }
 
@@ -888,8 +917,8 @@ function drawSetup() {
       <li>Iedereen begint met één jaartal in de bak. Dat telt als je eerste plaat.</li>
       <li>Luister en kies waar het nummer hoort, van oud naar nieuw.</li>
       <li>Denk je dat een ander fout zit? Steel dan voor 1 munt door zelf een andere plek te kiezen. Heb jij gelijk en de ander niet, dan is de plaat van jou.</li>
-      <li>Zeg de titel en artiest hardop. Onthul ze en vink het vakje aan als je ze allebei goed had. Dat levert 1 munt op.</li>
-      <li>Onthul het jaar. Staat de plaat goed, dan mag je hem houden.</li>
+      <li>Bevestig je keuze en zeg de titel en artiest hardop. Onthul ze en geef aan of je ze allebei goed had. Dat levert 1 munt op.</li>
+      <li>Daarna verschijnt het jaar. Staat de plaat goed, dan mag je hem houden.</li>
       <li>Met een munt koop je een ander nummer. Geef daarna het toestel door.</li></ol></section>`;
 }
 
@@ -934,42 +963,59 @@ function drawTools() {
     <button class="quiet" data-act="skip" ${coins < SKIP_COST ? "disabled" : ""}>Ander nummer (${SKIP_COST} munt)</button>`;
 }
 
-function sleeve(card, extra = "") {
+function sleeve(card, { extra = "", key = "", stamp = "" } = {}) {
   const decade = Math.min(7, Math.max(0, Math.floor((card.year - 1950) / 10)));
   const text = card.title ? `<b>${esc(card.title)}</b><br>${esc(card.artist)}` : "Startjaar";
-  return `<div class="sleeve ${extra}" style="--c:${DECADE_COLORS[decade]}"><div class="tab">${card.year}</div><div class="body">${text}</div></div>`;
+  return `<div class="sleeve ${extra}" data-key="${key}" style="--c:${DECADE_COLORS[decade]}"><div class="tab">${card.year}</div><div class="body">${text}</div>${stamp && `<div class="stamp">${stamp}</div>`}</div>`;
+}
+
+// Where the song really belongs: the thief's spot if it was stolen, otherwise the first spot that fits
+function rightSlot(cards) {
+  const steal = game.steals.find((s) => s.player === game.winner);
+  const later = cards.findIndex((c) => c.year >= track().year);
+  return steal ? steal.slot : later < 0 ? cards.length : later;
 }
 
 function drawCrate() {
-  const { cards } = current(), { phase, slot } = game;
+  const { cards } = current(), { phase, slot, correct } = game;
   const done = phase === "result" || phase === "won";
-  const mystery = `<div class="sleeve mystery"><div class="tab">?</div><div class="body">${phase === "listen" ? "Dit nummer. Tik ergens anders om te verplaatsen." : phase === "steal" || game.steals.length ? `Keuze van ${esc(current().name)}` : "Dit nummer"}</div></div>`;
-  const slotText = (i) => i === 0 ? `Ouder dan ${cards[0].year}` : i === cards.length ? `Nieuwer dan ${cards.at(-1).year}`
-    : cards[i - 1].year === cards[i].year ? `Ook uit ${cards[i].year}` : `Tussen ${cards[i - 1].year} en ${cards[i].year}`;
-  const marker = (player) => `<div class="sleeve mystery" style="--c:${PLAYER_COLORS[player]}"><div class="tab thief">?</div><div class="body">${esc(game.players[player].name)} steelt hier</div></div>`;
-  const stolen = done && !game.correct && game.winner !== null ? game.steals.find((s) => s.player === game.winner) : null;
-  let html = `<h3>Jouw platenbak</h3><p>${cards.length} van ${game.goal} platen</p>`;
-  for (let i = 0; i <= cards.length; i++) {
-    if (!done) {
-      const steal = game.steals.find((s) => s.slot === i);
-      if (slot === i) html += mystery;
-      else if (steal) html += marker(steal.player);
-      else if (phase === "steal") html += game.stealSlot === i ? marker(game.stealer)
-        : `<button class="slot" data-act="stealSlot" data-arg="${i}">${slotText(i)}</button>`;
-      else if (phase === "listen") html += `<button class="slot" data-act="slot" data-arg="${i}">${slotText(i)}</button>`;
-    } else if (!game.correct && slot === i) {
-      html += sleeve({ year: track().year, ...songName() }, "wrong");
-    } else if (stolen?.slot === i) {
-      html += sleeve({ year: track().year, ...songName() }, "right");
+  // Spots are numbered as they were before the new record was added
+  const base = done && correct ? cards.toSpliced(slot, 1) : cards;
+  const right = done && !correct ? rightSlot(base) : null;
+  const song = { year: track().year, ...songName() };
+  const slotText = (i) => i === 0 ? `Ouder dan ${base[0].year}` : i === base.length ? `Nieuwer dan ${base.at(-1).year}`
+    : base[i - 1].year === base[i].year ? `Ook uit ${base[i].year}` : `Tussen ${base[i - 1].year} en ${base[i].year}`;
+  const plain = (text) => `<div class="sleeve mystery" data-key="mystery"><div class="tab">?</div><div class="body">${text}</div></div>`;
+  const marker = (player, text) => `<div class="sleeve mystery" data-key="s${player}" style="--c:${PLAYER_COLORS[player]}"><div class="tab thief">?</div><div class="body">${esc(game.players[player].name)} ${text}</div></div>`;
+
+  // What to show in spot i, between two records
+  const spot = (i) => {
+    const steal = game.steals.find((s) => s.slot === i);
+    if (revealing) {
+      if (i === slot) return `<div class="sleeve guess" data-key="new"><div class="tab"><span>?</span><span>?</span><span>?</span><span>?</span></div><div class="body"><b>${esc(song.title)}</b><br>${esc(song.artist)}</div></div>`;
+      return steal ? marker(steal.player, "steelt hier") : "";
     }
-    if (i < cards.length) html += sleeve(cards[i], done && game.correct && slot === i ? "right" : "");
-  }
+    if (done) {
+      if (i === slot) return correct ? sleeve(song, { extra: "right", key: "new", stamp: "Goed" })
+        : `<div class="sleeve ghost" data-key="ghost"><div class="tab">✕</div><div class="body">Keuze van ${esc(current().name)}</div></div>`;
+      if (i === right) return game.winner === null ? sleeve(song, { extra: "wrong", key: "new", stamp: "Hoort hier" }) : sleeve(song, { extra: "right", key: "new", stamp: "Gestolen" });
+      return steal ? marker(steal.player, "zat er ook naast") : "";
+    }
+    if (i === slot) return plain(phase === "listen" ? "Dit nummer. Tik ergens anders om te verplaatsen." : phase === "steal" || game.steals.length ? `Keuze van ${esc(current().name)}` : "Dit nummer");
+    if (steal) return marker(steal.player, "steelt hier");
+    if (phase === "steal" && game.stealSlot === i) return marker(game.stealer, "steelt hier");
+    if (phase === "steal" || phase === "listen") return `<button class="slot" data-act="${phase === "steal" ? "stealSlot" : "slot"}" data-arg="${i}">${slotText(i)}</button>`;
+    return "";
+  };
+
+  let html = `<h3>Jouw platenbak</h3><p>${revealing ? base.length : cards.length} van ${game.goal} platen</p>`;
+  for (let i = 0; i <= base.length; i++) html += spot(i) + (i < base.length ? sleeve(base[i], { key: "c" + i }) : "");
   $("crate").innerHTML = html;
 }
 
 function drawActions() {
   const button = (act, text, off) => `<button class="primary" data-act="${act}" ${off ? "disabled" : ""}>${text}</button>`;
-  const tick = (act, text, on) => `<button data-act="${act}" aria-pressed="${on}"><span class="box">${on ? "✓" : ""}</span>${text}</button>`;
+  $("actions").hidden = revealing;
   const coin = game.gotCoin ? " Je verdient een munt." : game.bothOk ? " Je hebt al het maximum aan munten." : "";
   const next = game.players[(game.turn + 1) % game.players.length];
   const year = track().year;
@@ -981,11 +1027,13 @@ function drawActions() {
   $("actions").innerHTML = {
     listen: () => button("lock", game.slot === null ? "Kies eerst een plek" : "Zet hem vast", game.slot === null),
     guess: () => `${thieves.length ? `<p>Wie wil stelen voor ${coinText(STEAL_COST)}?</p><div class="thieves">${thieves.map((i) =>
-      `<button class="quiet" style="background:${PLAYER_COLORS[i]}" data-act="steal" data-arg="${i}">${esc(game.players[i].name)} (${coinText(game.players[i].coins)})</button>`).join("")}</div>` : ""}<p><b>${esc(current().name)}</b>, zeg nu hardop wat de titel en artiest zijn.</p>${button("revealSong", "Onthul titel en artiest")}`,
+      `<button class="quiet" style="background:${PLAYER_COLORS[i]}" data-act="steal" data-arg="${i}">${esc(game.players[i].name)} (${coinText(game.players[i].coins)})</button>`).join("")}</div>` : ""}${button("confirm", "Bevestigen")}`,
+    ask: () => `<p><b>${esc(current().name)}</b>, zeg nu hardop wat de titel en artiest zijn.</p>${button("revealSong", "Onthul titel en artiest")}`,
     steal: () => `<p><b>${esc(thief.name)}</b>, waar hoort dit nummer?</p>
       ${button("confirmSteal", game.stealSlot === null ? "Kies eerst een plek" : `Steel voor ${coinText(STEAL_COST)}`, game.stealSlot === null)}
       <button class="quiet" data-act="cancelSteal">Toch niet stelen</button>`,
-    check: () => `<p>Had je ze allebei goed? Dan krijg je 1 munt.</p><div class="ticks">${tick("both", "Titel en artiest goed", !!game.bothOk)}</div>${button("revealYear", "Onthul het jaar")}`,
+    check: () => `<p>Had je ze allebei goed? Dan krijg je 1 munt.</p><div class="answers">
+      <button class="no" data-act="answer" data-arg="0">Niet goed</button><button class="yes" data-act="answer" data-arg="1">Goed</button></div>`,
     result: () => `<p class="verdict ${game.correct ? "good" : "bad"}">${year}. ${game.correct ? "Goed gezet!" : "Verkeerde plek."}</p>
       <p>${outcome}${coin}</p>
       ${button("next", game.players.length > 1 ? `Geef door aan ${esc(next.name)}` : "Volgend nummer")}`,
@@ -1002,24 +1050,139 @@ function drawFoot() {
     <button class="link" data-act="quit">${game.phase === "won" ? "Naar het beginscherm" : quitArmed ? "Tik nog een keer om te stoppen" : "Stop dit spel"}</button>`;
 }
 
+/* ---------- Animation helper: a tap or key press finishes the current step ---------- */
+function makeStage(root) {
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const running = [];
+  let skip = () => {};
+  const move = (el, frames, ms, easing = "cubic-bezier(.65,0,.2,1)", delay = 0) => {
+    const a = el.animate(frames, { duration: calm ? 0 : ms, delay: calm ? 0 : delay, easing, fill: "both" });
+    running.push(a);
+    return a;
+  };
+  const wait = (ms) => new Promise((done) => { const t = setTimeout(done, ms); skip = () => { clearTimeout(t); done(); }; });
+  const hurry = (e) => {
+    if (e.repeat) return;
+    running.forEach((a) => a.finish());
+    root.getAnimations({ subtree: true }).forEach((a) => { if (a instanceof CSSTransition) a.finish(); });
+    skip();
+  };
+  document.addEventListener("click", hurry);
+  document.addEventListener("keydown", hurry);
+  $("game").inert = true;
+  return {
+    calm, move, wait,
+    end() {
+      document.removeEventListener("click", hurry);
+      document.removeEventListener("keydown", hurry);
+      running.forEach((a) => a.cancel());
+      $("game").inert = false;
+    },
+  };
+}
+
+/* ---------- The year: the song flies to its spot, the digits roll, then the verdict ---------- */
+async function showReveal(from) {
+  const crate = $("crate"), { calm, move, wait, end } = makeStage($("game"));
+  const spring = "cubic-bezier(.3,1.5,.5,1)";
+  const rows = () => [...crate.querySelectorAll(".sleeve")];
+  try {
+    // 1. The song card moves from the compact screen to the chosen spot
+    const card = crate.querySelector(".guess");
+    card.scrollIntoView({ block: "center" });
+    const to = card.getBoundingClientRect();
+    const dx = from.left + from.width / 2 - to.left - to.width / 2, dy = from.top + from.height / 2 - to.top - to.height / 2;
+    [$("head"), $("deck"), ...crate.querySelectorAll("h3,p")].forEach((el) => move(el, [{ opacity: 0 }, { opacity: 1 }], 500, "ease", 350));
+    const entrances = rows().filter((row) => row !== card).map((row, n) => move(row, [{ opacity: 0, transform: "translateY(24px)" }, { opacity: 1, transform: "none" }], 450, "ease-out", 300 + n * 50));
+    move(card, [{ transform: `translate(${dx}px,${dy}px) scale(1.04)` }, { transform: `translate(${dx}px,${dy - 14}px) scale(1.08)`, offset: .25 }, { transform: "none" }], 950);
+    await wait(1250);
+    entrances.forEach((a) => a.cancel()); // hand opacity back to the stylesheet
+
+    // 2. The digits roll and stop one by one, the last one takes longest
+    crate.classList.add("hush");
+    move(card, [{ transform: "none" }, { transform: "scale(1.05)" }], 2800, "ease-in");
+    const digits = [...card.querySelectorAll(".tab span")], year = String(track().year);
+    let locked = 0;
+    const roll = calm ? 0 : setInterval(() => digits.forEach((d, n) => { if (n >= locked) d.textContent = Math.floor(Math.random() * 10); }), 65);
+    try {
+      for (const ms of [600, 600, 800, 1300]) {
+        await wait(ms);
+        digits[locked].textContent = year[locked];
+        move(digits[locked], [{ transform: "scale(1.5)" }, { transform: "none" }], 250, "ease-out");
+        locked++;
+      }
+    } finally { clearInterval(roll); }
+    await wait(350);
+
+    // 3. The verdict
+    crate.classList.remove("hush");
+    const stamp = document.createElement("div");
+    stamp.className = "stamp";
+    stamp.textContent = game.correct ? "Goed" : "Fout";
+    card.classList.replace("guess", game.correct ? "right" : "wrong");
+    card.append(stamp);
+    move(stamp, [{ transform: "scale(0)" }, { transform: "none" }], 400, spring);
+    if (game.correct) {
+      move(card, [{ transform: "scale(1.05)" }, { transform: "scale(1.12)", offset: .3 }, { transform: "none" }], 600);
+      if (!calm) confetti(card.getBoundingClientRect(), move);
+      await wait(1100);
+    } else {
+      move(card, [0, -10, 10, -8, 8, -4, 0].map((x, n) => ({ transform: `translateX(${x}px) scale(${1.05 - n * .008})` })), 500, "linear");
+      await wait(1100);
+    }
+
+    // 4. Final timeline. A wrong card jumps from the chosen spot to where it belongs
+    const before = new Map(rows().map((row) => [row.dataset.key, row.offsetTop]));
+    revealing = false;
+    drawCrate();
+    if (!game.correct) {
+      const landed = crate.querySelector('[data-key="new"]');
+      rows().forEach((row) => {
+        const d = (before.get(row.dataset.key) ?? row.offsetTop) - row.offsetTop;
+        if (row !== landed && d) move(row, [{ transform: `translateY(${d}px)` }, { transform: "none" }], 500);
+      });
+      const d = before.get("new") - landed.offsetTop;
+      landed.style.zIndex = 1;
+      landed.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+      move(crate.querySelector(".ghost"), [{ opacity: 0 }, { opacity: 1 }], 400);
+      move(landed, [
+        { transform: `translateY(${d}px) scale(1)` },
+        { transform: `translateY(${d * .85}px) translateX(18px) scale(1.1) rotate(2deg)`, offset: .3 },
+        { transform: `translateY(${d * .1}px) translateX(8px) scale(1.1) rotate(-1deg)`, offset: .8 },
+        { transform: "none" },
+      ], 900);
+      await wait(1000);
+    }
+  } finally {
+    end();
+    document.querySelectorAll(".confetti").forEach((el) => el.remove());
+    crate.classList.remove("hush");
+    revealing = false;
+    render();
+    $("actions").animate([{ transform: "translateY(100%)" }, { transform: "none" }], { duration: calm ? 0 : 300, easing: "ease-out" });
+    document.querySelector("#actions .primary").focus({ preventScroll: true });
+  }
+}
+
+function confetti(rect, move) {
+  for (let n = 0; n < 24; n++) {
+    const dot = document.createElement("i"), angle = n / 24 * Math.PI * 2, reach = 90 + Math.random() * 110;
+    dot.className = "confetti";
+    Object.assign(dot.style, { left: rect.left + rect.width / 2 + "px", top: rect.top + rect.height / 2 + "px", background: PLAYER_COLORS[n % PLAYER_COLORS.length] });
+    document.body.append(dot);
+    const x = Math.cos(angle) * reach * 1.3, y = Math.sin(angle) * reach;
+    move(dot, [{ transform: "none", opacity: 1 }, { transform: `translate(${x}px,${y}px)`, opacity: 1, offset: .6 }, { transform: `translate(${x * 1.1}px,${y + 60}px) scale(.4)`, opacity: 0 }], 1000, "ease-out");
+  }
+}
+
 /* ---------- Between turns: standings, then the next player's name ---------- */
 async function showInterlude(before, after) {
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const spring = "cubic-bezier(.3,1.35,.5,1)", smooth = "cubic-bezier(.65,0,.2,1)";
-  const move = (el, frames, ms, easing = smooth) => el.animate(frames, { duration: calm ? 0 : ms, easing, fill: "both" });
-
+  const spring = "cubic-bezier(.3,1.35,.5,1)";
   const layer = document.createElement("div");
   layer.id = "interlude";
   layer.innerHTML = `<div class="board"><h2>Tussenstand</h2><ul class="scores">${after.order.map((i) => scoreRow(i, before.counts[i])).join("")}</ul></div><div class="wipe"></div>`;
   document.body.append(layer);
-  $("game").inert = true;
-
-  // A tap or key press finishes the current step
-  let skip = () => {};
-  const wait = (ms) => new Promise((done) => { const t = setTimeout(done, ms); skip = () => { clearTimeout(t); done(); }; });
-  const hurry = () => { layer.getAnimations({ subtree: true }).forEach((a) => a.finish()); skip(); };
-  layer.addEventListener("click", hurry);
-  document.addEventListener("keydown", hurry);
+  const { calm, move, wait, end } = makeStage(layer);
 
   try {
     // 1. Start from the old standings: rows sit in their new order, shifted back to the old one
@@ -1085,9 +1248,8 @@ async function showInterlude(before, after) {
     move(wipe, [{ opacity: 1 }, { opacity: 0 }], 350);
     await wait(calm ? 0 : 350);
   } finally {
-    document.removeEventListener("keydown", hurry);
     layer.remove();
-    $("game").inert = false;
+    end();
     $("play").focus({ preventScroll: true });
   }
 }
